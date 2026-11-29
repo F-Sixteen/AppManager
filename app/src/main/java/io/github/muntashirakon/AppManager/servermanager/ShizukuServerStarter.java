@@ -10,16 +10,15 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.SocketTimeoutException;
-import java.util.concurrent.CountDownLatch;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.muntashirakon.AppManager.logs.Log;
 import io.github.muntashirakon.AppManager.utils.ContextUtils;
@@ -38,23 +37,32 @@ import rikka.shizuku.ShizukuBinderWrapper;
  * token are therefore taken from the project's own configuration instead of any parallel
  * mechanism.
  * <p>
+ * The native launcher ({@code run_server.c}) forks a detached server process and redirects that
+ * process' standard streams to {@code /dev/null} before executing {@code app_process}. As a
+ * consequence the server's own {@code "Success! Server has started."} message can never be
+ * observed through the process pipe. A successful start is therefore detected as:
+ * <ol>
+ *     <li>the launcher process exits with code {@code 0} (all of its error paths return {@code 1}
+ *     and print an {@code Error! ...} line to stderr), and</li>
+ *     <li>the local server becomes reachable on the configured local port
+ *     ({@link LocalServer#checkServerHealth(Context)}).</li>
+ * </ol>
  * The process is started through the public binder API ({@code IShizukuService.newProcess()})
  * because {@link Shizuku}'s own process helper is not part of the public API since 13.1.
  */
 public final class ShizukuServerStarter {
     private static final String TAG = ShizukuServerStarter.class.getSimpleName();
 
-    /**
-     * Marker printed by the server jar on successful startup. Also used by
-     * {@link LocalServerManager} when the server is started over an ADB shell.
-     */
-    static final String SUCCESS_MARKER = "Success!";
-    /** Marker printed by the server jar on startup failures. */
+    /** Prefix used by the native launcher for failures; such lines are printed to stderr. */
     static final String ERROR_MARKER = "Error!";
 
-    private static final long SERVER_START_TIMEOUT_MINUTES = 1;
-    private static final long SERVER_HEALTH_TIMEOUT_SECONDS = 30;
-    private static final long SERVER_HEALTH_CHECK_INTERVAL_MILLIS = 500;
+    /** Upper bound for the launcher to copy the jars and fork the detached server. */
+    static final long LAUNCHER_EXIT_TIMEOUT_SECONDS = 60;
+    /** Upper bound for the detached server to start accepting connections. */
+    static final long SERVER_HEALTH_TIMEOUT_SECONDS = 30;
+    static final long SERVER_HEALTH_CHECK_INTERVAL_MILLIS = 500;
+    /** Number of most recent launcher output lines kept for error reporting. */
+    static final int MAX_CAPTURED_LINES = 20;
 
     private ShizukuServerStarter() {
     }
@@ -78,12 +86,15 @@ public final class ShizukuServerStarter {
      * Starts the local server via Shizuku and waits until it accepts connections on the
      * configured local port.
      *
-     * @throws IOException when the command failed, timed out or the server did not become
-     *                     healthy within {@link #SERVER_HEALTH_TIMEOUT_SECONDS}
+     * @throws IOException when the launcher failed (non-zero exit code, timeout), when the
+     *                     process streams could not be read, or when the server did not become
+     *                     healthy within {@link #SERVER_HEALTH_TIMEOUT_SECONDS}; the message
+     *                     contains the captured launcher output
      */
     public static void startServerViaShizuku() throws IOException {
         String command = ServerConfig.getServerRunnerCommand();
-        Log.d(TAG, "startServerViaShizuku: %s", command);
+        Log.d(TAG, "Starting local server via Shizuku: %s", command);
+        long startTime = SystemClock.elapsedRealtime();
         IBinder binder = Shizuku.getBinder();
         if (binder == null || !binder.pingBinder()) {
             throw new IOException("Shizuku binder is not available.");
@@ -95,30 +106,56 @@ public final class ShizukuServerStarter {
         } catch (RemoteException | RuntimeException e) {
             throw new IOException("Could not start the local server via Shizuku.", e);
         }
-        InputStream processOutputStream;
+        OutputCapture output = new OutputCapture();
         try {
-            processOutputStream = new ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.getInputStream());
-        } catch (RemoteException e) {
+            output.start(remoteProcess);
+        } catch (RemoteException | RuntimeException e) {
             destroyQuietly(remoteProcess);
-            throw new IOException("Could not read the output of the local server process.", e);
+            throw new IOException("Could not open the launcher output streams.", e);
         }
-        try (InputStream inputStream = processOutputStream) {
-            awaitServerStartup(inputStream, SERVER_START_TIMEOUT_MINUTES, TimeUnit.MINUTES);
-        } catch (IOException | RuntimeException e) {
-            // Startup failed: make sure no half-started process is left behind. On success the
-            // process must NOT be destroyed because the server keeps running inside it.
+        boolean exited;
+        try {
+            exited = remoteProcess.waitForTimeout(LAUNCHER_EXIT_TIMEOUT_SECONDS,
+                    TimeUnit.SECONDS.toString());
+        } catch (RemoteException | RuntimeException e) {
             destroyQuietly(remoteProcess);
-            throw e;
+            throw new IOException("Could not wait for the launcher process.", e);
         }
+        // The launcher prints its diagnostics before exiting; give the readers a moment to
+        // drain the pipes so that error messages are complete.
+        output.awaitCompletion(2_000);
+        long elapsed = SystemClock.elapsedRealtime() - startTime;
+        if (!exited) {
+            destroyQuietly(remoteProcess);
+            String reason = buildFailureReason("Launcher did not exit within "
+                    + LAUNCHER_EXIT_TIMEOUT_SECONDS + " seconds", elapsed, output);
+            Log.e(TAG, "%s", reason + "\n" + output.describe());
+            throw new IOException(reason + "\n" + output.describe());
+        }
+        int exitCode;
+        try {
+            exitCode = remoteProcess.exitValue();
+        } catch (RemoteException | RuntimeException e) {
+            throw new IOException("Could not read the launcher exit code.", e);
+        }
+        if (exitCode != 0) {
+            String reason = buildFailureReason("Launcher exited with code " + exitCode, elapsed, output);
+            Log.e(TAG, "%s", reason + "\n" + output.describe());
+            throw new IOException(reason + "\n" + output.describe());
+        }
+        Log.d(TAG, "Launcher exited with code %d after %d ms; waiting for the local server",
+                exitCode, elapsed);
         // The server is started in the background (run_server forks). Wait until it actually
         // accepts connections, the same thing Ops does when reusing a running server.
         Context context = ContextUtils.getDeContext(ContextUtils.getContext());
-        long deadline = SystemClock.elapsedRealtime()
+        long healthDeadline = SystemClock.elapsedRealtime()
                 + TimeUnit.SECONDS.toMillis(SERVER_HEALTH_TIMEOUT_SECONDS);
         IOException lastError = null;
-        while (SystemClock.elapsedRealtime() < deadline) {
+        while (SystemClock.elapsedRealtime() < healthDeadline) {
             try {
                 if (LocalServer.checkServerHealth(context)) {
+                    Log.d(TAG, "Local server is healthy after %d ms",
+                            SystemClock.elapsedRealtime() - startTime);
                     return;
                 }
             } catch (RuntimeException e) {
@@ -126,11 +163,26 @@ public final class ShizukuServerStarter {
             }
             SystemClock.sleep(SERVER_HEALTH_CHECK_INTERVAL_MILLIS);
         }
+        String reason = buildFailureReason("Local server did not become healthy within "
+                + SERVER_HEALTH_TIMEOUT_SECONDS + " seconds",
+                SystemClock.elapsedRealtime() - startTime, output);
+        Log.e(TAG, "%s", reason + "\n" + output.describe());
         if (lastError != null) {
-            throw lastError;
+            throw new IOException(reason + "\n" + output.describe(), lastError);
         }
-        throw new SocketTimeoutException("Local server did not become healthy within "
-                + SERVER_HEALTH_TIMEOUT_SECONDS + " seconds.");
+        throw new IOException(reason + "\n" + output.describe());
+    }
+
+    @NonNull
+    private static String buildFailureReason(@NonNull String reason, long elapsedMs,
+                                             @NonNull OutputCapture output) {
+        String firstError = output.firstError();
+        StringBuilder builder = new StringBuilder(reason)
+                .append(" (after ").append(elapsedMs).append(" ms)");
+        if (firstError != null) {
+            builder.append(": ").append(firstError);
+        }
+        return builder.toString();
     }
 
     private static void destroyQuietly(@NonNull IRemoteProcess remoteProcess) {
@@ -141,47 +193,100 @@ public final class ShizukuServerStarter {
     }
 
     /**
-     * Blocks until the given startup stream prints the success marker. Lines starting with the
-     * error marker and a premature end of the stream are treated as failures.
+     * Reads one process stream until EOF, logging every line and keeping the most recent ones
+     * for error reporting.
      */
-    static void awaitServerStartup(@NonNull InputStream inputStream, long timeout,
-                                   @NonNull TimeUnit unit) throws IOException {
-        CountDownLatch latch = new CountDownLatch(1);
-        AtomicBoolean succeeded = new AtomicBoolean(false);
-        AtomicReference<String> failure = new AtomicReference<>();
-        Thread reader = new Thread(() -> {
-            try (BufferedReader bufferedReader = new BufferedReader(new InputStreamReader(inputStream))) {
-                String line;
-                while ((line = bufferedReader.readLine()) != null) {
-                    Log.d(TAG, "SERVER: %s", line);
-                    if (line.startsWith(SUCCESS_MARKER)) {
-                        succeeded.set(true);
-                        break;
-                    } else if (line.startsWith(ERROR_MARKER)) {
-                        failure.set(line);
-                        break;
-                    }
-                }
-            } catch (IOException e) {
-                failure.set(e.getMessage() != null ? e.getMessage() : e.toString());
-            } finally {
-                latch.countDown();
+    static void pump(@NonNull InputStream inputStream, @NonNull String streamName,
+                     @NonNull OutputCapture capture) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                capture.add(streamName, line);
             }
-        }, TAG + "-output");
-        reader.setDaemon(true);
-        reader.start();
-        try {
-            if (!latch.await(timeout, unit)) {
-                throw new SocketTimeoutException("Timed out waiting for the local server to start.");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while waiting for the local server to start.", e);
+        } catch (IOException e) {
+            capture.add(streamName, "<stream error: "
+                    + (e.getMessage() != null ? e.getMessage() : e.toString()) + ">");
         }
-        if (!succeeded.get()) {
-            throw new IOException(failure.get() != null
-                    ? failure.get()
-                    : "Local server did not report " + SUCCESS_MARKER);
+    }
+
+    /**
+     * Captures the launcher output from both the standard output and the standard error
+     * streams. The native launcher writes failures ({@code "Error! ..."}) to stderr, so both
+     * streams must be read.
+     */
+    static final class OutputCapture {
+        private final List<String> mRecent = new ArrayList<>();
+        @Nullable
+        private volatile String mFirstError;
+        @Nullable
+        private Thread mStdoutReader;
+        @Nullable
+        private Thread mStderrReader;
+
+        synchronized void add(@NonNull String streamName, @NonNull String line) {
+            Log.d(TAG, "[%s] %s", streamName, line);
+            if (mFirstError == null && line.startsWith(ERROR_MARKER)) {
+                mFirstError = line;
+            }
+            mRecent.add(streamName + ": " + line);
+            while (mRecent.size() > MAX_CAPTURED_LINES) {
+                mRecent.remove(0);
+            }
+        }
+
+        @Nullable
+        synchronized String firstError() {
+            return mFirstError;
+        }
+
+        @NonNull
+        synchronized String describe() {
+            if (mRecent.isEmpty()) {
+                return "No launcher output was captured.";
+            }
+            StringBuilder builder = new StringBuilder("Launcher output:");
+            for (String line : mRecent) {
+                builder.append('\n').append(line);
+            }
+            return builder.toString();
+        }
+
+        void start(@NonNull IRemoteProcess process) throws RemoteException {
+            InputStream stdout = new ParcelFileDescriptor.AutoCloseInputStream(process.getInputStream());
+            InputStream stderr = new ParcelFileDescriptor.AutoCloseInputStream(process.getErrorStream());
+            Thread stdoutReader = newReader("stdout", stdout);
+            Thread stderrReader = newReader("stderr", stderr);
+            mStdoutReader = stdoutReader;
+            mStderrReader = stderrReader;
+            stdoutReader.start();
+            stderrReader.start();
+        }
+
+        @NonNull
+        private Thread newReader(@NonNull String streamName, @NonNull InputStream inputStream) {
+            Thread thread = new Thread(() -> pump(inputStream, streamName, OutputCapture.this),
+                    TAG + '-' + streamName);
+            thread.setDaemon(true);
+            return thread;
+        }
+
+        void awaitCompletion(long timeoutMillis) {
+            long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
+            for (Thread reader : new Thread[]{mStdoutReader, mStderrReader}) {
+                if (reader == null) {
+                    continue;
+                }
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0) {
+                    return;
+                }
+                try {
+                    reader.join(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }
     }
 }

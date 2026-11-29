@@ -2,8 +2,10 @@
 
 package io.github.muntashirakon.AppManager.servermanager;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -13,91 +15,66 @@ import org.robolectric.annotation.Config;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.TimeUnit;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class ShizukuServerStarterTest {
     @Test
-    public void successMarkerCompletesStartupWait() throws Exception {
-        ShizukuServerStarter.awaitServerStartup(
-                input("Starting am_local_server...\nLocal server has started.\n"
-                        + "Success! Server has started.\n"),
-                1,
-                TimeUnit.SECONDS);
+    public void stdoutLinesAreCaptured() {
+        ShizukuServerStarter.OutputCapture capture = new ShizukuServerStarter.OutputCapture();
+        ShizukuServerStarter.pump(input("Starting am_local_server as 2000:2000...\n"
+                + "Local server has started.\n"), "stdout", capture);
+        String description = capture.describe();
+        assertTrue(description.contains("Starting am_local_server"));
+        assertTrue(description.contains("Local server has started."));
+        assertNull(capture.firstError());
     }
 
     @Test
-    public void unrelatedOutputBeforeSuccessMarkerIsIgnored() throws Exception {
-        ShizukuServerStarter.awaitServerStartup(
-                input("uid=2000(shell)\nResolved Jar path: /data/am.jar\n"
-                        + "Success! Server has started.\n"),
-                1,
-                TimeUnit.SECONDS);
+    public void stderrErrorMarkerIsCapturedAsFailure() {
+        ShizukuServerStarter.OutputCapture capture = new ShizukuServerStarter.OutputCapture();
+        ShizukuServerStarter.pump(input("Error! Could not start local server: Permission denied\n"),
+                "stderr", capture);
+        assertEquals("Error! Could not start local server: Permission denied",
+                capture.firstError());
+        assertTrue(capture.describe().contains("stderr: Error!"));
     }
 
     @Test
-    public void errorMarkerFailsStartupWait() {
-        try {
-            ShizukuServerStarter.awaitServerStartup(
-                    input("Error! Invalid characters in arguments.\n"),
-                    1,
-                    TimeUnit.SECONDS);
-            fail("Expected an IOException");
-        } catch (IOException expected) {
-            assertTrue(expected.getMessage().contains("Error!"));
+    public void captureKeepsOnlyRecentLines() {
+        ShizukuServerStarter.OutputCapture capture = new ShizukuServerStarter.OutputCapture();
+        int total = ShizukuServerStarter.MAX_CAPTURED_LINES + 5;
+        StringBuilder output = new StringBuilder();
+        for (int i = 0; i < total; ++i) {
+            output.append("line-").append(i).append('\n');
         }
+        ShizukuServerStarter.pump(input(output.toString()), "stdout", capture);
+        String description = capture.describe();
+        assertFalse(description.contains("line-0\n"));
+        assertTrue(description.contains("line-" + (total - 1)));
     }
 
     @Test
-    public void missingSuccessMarkerFailsStartupWait() {
-        try {
-            ShizukuServerStarter.awaitServerStartup(
-                    input("Starting am_local_server...\nLocal server has started.\n"),
-                    1,
-                    TimeUnit.SECONDS);
-            fail("Expected an IOException");
-        } catch (IOException expected) {
-            assertTrue(expected.getMessage().contains("Success!"));
-        }
-    }
-
-    @Test
-    public void startupWaitTimesOutWithoutOutput() {
-        try {
-            ShizukuServerStarter.awaitServerStartup(
-                    new NeverEndingInputStream(),
-                    10,
-                    TimeUnit.MILLISECONDS);
-            fail("Expected a SocketTimeoutException");
-        } catch (SocketTimeoutException expected) {
-            assertTrue(expected.getMessage().contains("Timed out"));
-        } catch (IOException e) {
-            fail("Expected a SocketTimeoutException, got " + e);
-        }
+    public void streamErrorsAreRecorded() {
+        ShizukuServerStarter.OutputCapture capture = new ShizukuServerStarter.OutputCapture();
+        ShizukuServerStarter.pump(new FailingInputStream(), "stdout", capture);
+        assertTrue(capture.describe().contains("stream error"));
     }
 
     private static ByteArrayInputStream input(String value) {
         return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static final class NeverEndingInputStream extends InputStream {
+    private static final class FailingInputStream extends InputStream {
         @Override
-        public synchronized int read(byte[] bytes, int offset, int length) throws IOException {
-            try {
-                wait();
-                return -1;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException(e);
-            }
+        public int read() throws IOException {
+            throw new IOException("boom");
         }
 
         @Override
-        public int read() throws IOException {
-            return read(new byte[1], 0, 1);
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            throw new IOException("boom");
         }
     }
 }
