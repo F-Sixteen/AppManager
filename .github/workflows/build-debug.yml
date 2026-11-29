@@ -20,11 +20,16 @@ on:
     branches:
       - 'master'
       - 'feature/*'
+    tags:
+      - 'v*'          # 打 v 开头的 tag 时也触发
   workflow_dispatch:
 
+ 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Clone the repository
         uses: actions/checkout@v4
@@ -37,6 +42,22 @@ jobs:
           distribution: 'zulu'
           java-version: '21'
           cache: 'gradle'
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              --title "$tag" \
+              --notes "Debug build of $GITHUB_SHA — Shizuku mode" \
+              --draft
+          fi
+          gh release upload "$tag" \
+            app/build/outputs/apk_from_bundle/debug/app-debug-universal.apk \
+            --clobber
 
       # Cache only the self-generated keystore, never a user-provided one.
       - name: Restore generated keystore cache
