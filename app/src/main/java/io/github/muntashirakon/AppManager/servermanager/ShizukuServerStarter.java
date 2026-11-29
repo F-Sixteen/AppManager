@@ -88,20 +88,26 @@ public final class ShizukuServerStarter {
         if (binder == null || !binder.pingBinder()) {
             throw new IOException("Shizuku binder is not available.");
         }
-        IRemoteProcess remoteProcess;
+        final IRemoteProcess remoteProcess;
         try {
             IShizukuService service = IShizukuService.Stub.asInterface(new ShizukuBinderWrapper(binder));
             remoteProcess = service.newProcess(command.split(" "), null, null);
         } catch (RemoteException | RuntimeException e) {
             throw new IOException("Could not start the local server via Shizuku.", e);
         }
-        try (InputStream inputStream =
-                     new ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.getInputStream())) {
+        InputStream processOutputStream;
+        try {
+            processOutputStream = new ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.getInputStream());
+        } catch (RemoteException e) {
+            destroyQuietly(remoteProcess);
+            throw new IOException("Could not read the output of the local server process.", e);
+        }
+        try (InputStream inputStream = processOutputStream) {
             awaitServerStartup(inputStream, SERVER_START_TIMEOUT_MINUTES, TimeUnit.MINUTES);
         } catch (IOException | RuntimeException e) {
             // Startup failed: make sure no half-started process is left behind. On success the
             // process must NOT be destroyed because the server keeps running inside it.
-            remoteProcess.destroy();
+            destroyQuietly(remoteProcess);
             throw e;
         }
         // The server is started in the background (run_server forks). Wait until it actually
@@ -125,6 +131,13 @@ public final class ShizukuServerStarter {
         }
         throw new SocketTimeoutException("Local server did not become healthy within "
                 + SERVER_HEALTH_TIMEOUT_SECONDS + " seconds.");
+    }
+
+    private static void destroyQuietly(@NonNull IRemoteProcess remoteProcess) {
+        try {
+            remoteProcess.destroy();
+        } catch (RemoteException | RuntimeException ignored) {
+        }
     }
 
     /**
