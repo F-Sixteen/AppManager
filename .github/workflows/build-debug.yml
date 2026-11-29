@@ -69,6 +69,12 @@ jobs:
               -dname "CN=DSH Debug, OU=DSH, O=DSH, L=DSH, ST=DSH, C=US"
             cp "$HOME/.dsh-signing/dsh-debug.keystore" "$HOME/.dsh-keystore-cache/dsh-debug.keystore"
           fi
+          # Stage the generated keystore inside the workspace so that it can be uploaded
+          # with a plain relative path (only exists when no user keystore is configured).
+          mkdir -p build-artifacts
+          if [ -f "$HOME/.dsh-signing/dsh-debug.keystore" ]; then
+            cp "$HOME/.dsh-signing/dsh-debug.keystore" build-artifacts/dsh-debug.keystore
+          fi
 
       - name: Build debug APK
         env:
@@ -93,7 +99,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AppManager-debug-apk
-          path: '**/build/outputs/apk/**/*.apk'
+          # packageDebugUniversalApk writes the universal APK to
+          # app/build/outputs/apk_from_bundle/<variant>/ (see scripts/aab_to_apks.sh),
+          # while split APKs (if any) land in app/build/outputs/apk/<variant>/.
+          path: |
+            **/build/outputs/apk/**/*.apk
+            **/build/outputs/apk_from_bundle/**/*.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -102,6 +113,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: debug-keystore
-          path: ~/.dsh-signing/dsh-debug.keystore
+          path: build-artifacts/dsh-debug.keystore
           if-no-files-found: warn
           retention-days: 7
