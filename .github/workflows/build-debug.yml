@@ -42,23 +42,6 @@ jobs:
           distribution: 'zulu'
           java-version: '21'
           cache: 'gradle'
-      - name: Attach APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euxo pipefail
-          tag="$GITHUB_REF_NAME"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" \
-              --title "$tag" \
-              --notes "Debug build of $GITHUB_SHA — Shizuku mode" \
-              --draft
-          fi
-          gh release upload "$tag" \
-            app/build/outputs/apk_from_bundle/debug/app-debug-universal.apk \
-            --clobber
-
       # Cache only the self-generated keystore, never a user-provided one.
       - name: Restore generated keystore cache
         uses: actions/cache@v4
@@ -147,3 +130,35 @@ jobs:
           path: build-artifacts/dsh-debug.keystore
           if-no-files-found: warn
           retention-days: 7
+
+      # Publish the built APK to a GitHub Release so that it is retained permanently
+      # (Actions artifacts expire, release assets do not).
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          tag="$GITHUB_REF_NAME"
+          # Locate the universal APK (fall back to any APK) instead of assuming a path.
+          apk="$(find app/build/outputs -type f -name '*-universal.apk' | sort | head -n 1)"
+          if [ -z "$apk" ]; then
+            apk="$(find app/build/outputs -type f -name '*.apk' | sort | head -n 1)"
+          fi
+          if [ -z "$apk" ]; then
+            echo "No APK was produced; cannot create the release asset." >&2
+            exit 1
+          fi
+          echo "Uploading $apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Re-run for an existing (published) release: replace the asset.
+            gh release upload "$tag" "$apk" --clobber
+          else
+            # Create the release with the asset in one go: gh uploads while the release is
+            # an internal draft and publishes it afterwards. The tag already exists because
+            # this job runs on a tag push; --target makes it explicit.
+            gh release create "$tag" "$apk" \
+              --target "$GITHUB_SHA" \
+              --title "$tag" \
+              --notes "Debug build of $GITHUB_SHA — Shizuku mode"
+          fi
