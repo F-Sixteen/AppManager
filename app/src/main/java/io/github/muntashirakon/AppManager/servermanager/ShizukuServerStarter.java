@@ -47,6 +47,13 @@ import rikka.shizuku.ShizukuBinderWrapper;
  *     <li>the local server becomes reachable on the configured local port
  *     ({@link LocalServer#checkServerHealth(Context)}).</li>
  * </ol>
+ * Before starting, a listener on the configured port that cannot be authenticated is treated as a
+ * stale {@code am_local_server} (for example one left behind by a previous installation, whose
+ * token no longer matches the current app data). Such a listener would make the new server fail
+ * to bind while being invisible through the pipe, so it is stopped with the same
+ * {@code killall am_local_server} command used by {@link LocalServerManager#stopServer()}, and the
+ * start is retried. The server itself writes its errors to {@code /data/local/tmp/am.txt}.
+ * <p>
  * The process is started through the public binder API ({@code IShizukuService.newProcess()})
  * because {@link Shizuku}'s own process helper is not part of the public API since 13.1.
  */
@@ -59,10 +66,16 @@ public final class ShizukuServerStarter {
     /** Upper bound for the launcher to copy the jars and fork the detached server. */
     static final long LAUNCHER_EXIT_TIMEOUT_SECONDS = 60;
     /** Upper bound for the detached server to start accepting connections. */
-    static final long SERVER_HEALTH_TIMEOUT_SECONDS = 30;
+    static final long SERVER_HEALTH_TIMEOUT_SECONDS = 20;
     static final long SERVER_HEALTH_CHECK_INTERVAL_MILLIS = 500;
     /** Number of most recent launcher output lines kept for error reporting. */
     static final int MAX_CAPTURED_LINES = 20;
+    /** Upper bound for the {@code killall} process that stops a stale local server. */
+    private static final long STALE_SERVER_STOP_TIMEOUT_SECONDS = 5;
+    /** Time given to the kernel/old process to release the port after it was killed. */
+    private static final long STALE_SERVER_STOP_SETTLE_MILLIS = 1000;
+    /** File where the server process itself writes its errors (see {@code FLog}). */
+    static final String SERVER_LOG_PATH = "/data/local/tmp/am.txt";
 
     private ShizukuServerStarter() {
     }
@@ -92,16 +105,63 @@ public final class ShizukuServerStarter {
      *                     contains the captured launcher output
      */
     public static void startServerViaShizuku() throws IOException {
-        String command = ServerConfig.getServerRunnerCommand();
-        Log.d(TAG, "Starting local server via Shizuku: %s", command);
-        long startTime = SystemClock.elapsedRealtime();
         IBinder binder = Shizuku.getBinder();
         if (binder == null || !binder.pingBinder()) {
             throw new IOException("Shizuku binder is not available.");
         }
+        final IShizukuService service;
+        try {
+            service = IShizukuService.Stub.asInterface(new ShizukuBinderWrapper(binder));
+        } catch (RuntimeException e) {
+            throw new IOException("Could not access the Shizuku service.", e);
+        }
+        Context context = ContextUtils.getDeContext(ContextUtils.getContext());
+        int port = ServerConfig.getLocalServerPort();
+        long startTime = SystemClock.elapsedRealtime();
+        try {
+            if (LocalServer.checkServerHealth(context)) {
+                Log.d(TAG, "Local server is already healthy on port %d; nothing to start", port);
+                return;
+            }
+        } catch (RuntimeException e) {
+            Log.d(TAG, "Health check before start failed: %s", e.toString());
+        }
+        if (isPortOccupied(context)) {
+            // The port is held by a listener that does not accept our token, e.g. a stale
+            // am_local_server left behind by a previous installation (app data cleared -> the
+            // token changed). The launcher would only fail to bind such a port, so stop the
+            // stale server first, exactly like LocalServerManager.stopServer() does.
+            Log.d(TAG, "Port %d is occupied by a server that cannot be authenticated; stopping it", port);
+            stopStaleServer(service);
+            SystemClock.sleep(STALE_SERVER_STOP_SETTLE_MILLIS);
+        }
+        String command = ServerConfig.getServerRunnerCommand();
+        Log.d(TAG, "Starting local server via Shizuku: %s", command);
+        OutputCapture output = launch(service, command);
+        if (awaitHealthy(context)) {
+            Log.d(TAG, "Local server is healthy on port %d after %d ms", port,
+                    SystemClock.elapsedRealtime() - startTime);
+            return;
+        }
+        String reason = buildFailureReason("Local server did not become healthy on port " + port
+                + " within " + SERVER_HEALTH_TIMEOUT_SECONDS + " seconds",
+                SystemClock.elapsedRealtime() - startTime, output);
+        String hint = "The server writes its own errors to " + SERVER_LOG_PATH + ".";
+        Log.e(TAG, "%s%n%s%n%s", reason, hint, output.describe());
+        throw new IOException(reason + "\n" + hint + "\n" + output.describe());
+    }
+
+    /**
+     * Launches the native server launcher and waits for it to exit, verifying its exit code.
+     *
+     * @return the captured launcher output
+     */
+    @NonNull
+    private static OutputCapture launch(@NonNull IShizukuService service, @NonNull String command)
+            throws IOException {
+        long launchStart = SystemClock.elapsedRealtime();
         final IRemoteProcess remoteProcess;
         try {
-            IShizukuService service = IShizukuService.Stub.asInterface(new ShizukuBinderWrapper(binder));
             remoteProcess = service.newProcess(command.split(" "), null, null);
         } catch (RemoteException | RuntimeException e) {
             throw new IOException("Could not start the local server via Shizuku.", e);
@@ -124,12 +184,12 @@ public final class ShizukuServerStarter {
         // The launcher prints its diagnostics before exiting; give the readers a moment to
         // drain the pipes so that error messages are complete.
         output.awaitCompletion(2_000);
-        long elapsed = SystemClock.elapsedRealtime() - startTime;
+        long elapsed = SystemClock.elapsedRealtime() - launchStart;
         if (!exited) {
             destroyQuietly(remoteProcess);
             String reason = buildFailureReason("Launcher did not exit within "
                     + LAUNCHER_EXIT_TIMEOUT_SECONDS + " seconds", elapsed, output);
-            Log.e(TAG, "%s", reason + "\n" + output.describe());
+            Log.e(TAG, "%s%n%s", reason, output.describe());
             throw new IOException(reason + "\n" + output.describe());
         }
         int exitCode;
@@ -140,37 +200,69 @@ public final class ShizukuServerStarter {
         }
         if (exitCode != 0) {
             String reason = buildFailureReason("Launcher exited with code " + exitCode, elapsed, output);
-            Log.e(TAG, "%s", reason + "\n" + output.describe());
+            Log.e(TAG, "%s%n%s", reason, output.describe());
             throw new IOException(reason + "\n" + output.describe());
         }
-        Log.d(TAG, "Launcher exited with code %d after %d ms; waiting for the local server",
-                exitCode, elapsed);
-        // The server is started in the background (run_server forks). Wait until it actually
-        // accepts connections, the same thing Ops does when reusing a running server.
-        Context context = ContextUtils.getDeContext(ContextUtils.getContext());
-        long healthDeadline = SystemClock.elapsedRealtime()
+        Log.d(TAG, "Launcher exited with code 0 after %d ms", elapsed);
+        return output;
+    }
+
+    private static boolean awaitHealthy(@NonNull Context context) {
+        long deadline = SystemClock.elapsedRealtime()
                 + TimeUnit.SECONDS.toMillis(SERVER_HEALTH_TIMEOUT_SECONDS);
-        IOException lastError = null;
-        while (SystemClock.elapsedRealtime() < healthDeadline) {
+        while (SystemClock.elapsedRealtime() < deadline) {
             try {
                 if (LocalServer.checkServerHealth(context)) {
-                    Log.d(TAG, "Local server is healthy after %d ms",
-                            SystemClock.elapsedRealtime() - startTime);
-                    return;
+                    return true;
                 }
-            } catch (RuntimeException e) {
-                lastError = new IOException(e);
+            } catch (RuntimeException ignored) {
+                // Keep polling: the server may still be starting.
             }
             SystemClock.sleep(SERVER_HEALTH_CHECK_INTERVAL_MILLIS);
         }
-        String reason = buildFailureReason("Local server did not become healthy within "
-                + SERVER_HEALTH_TIMEOUT_SECONDS + " seconds",
-                SystemClock.elapsedRealtime() - startTime, output);
-        Log.e(TAG, "%s", reason + "\n" + output.describe());
-        if (lastError != null) {
-            throw new IOException(reason + "\n" + output.describe(), lastError);
+        return false;
+    }
+
+    /**
+     * Whether something is already listening on the configured local port. A free port can be
+     * bound, an occupied one cannot.
+     */
+    private static boolean isPortOccupied(@NonNull Context context) {
+        return !LocalServer.isLocalPortAvailable(context);
+    }
+
+    /**
+     * Stops a stale {@code am_local_server} process with the same command that
+     * {@link LocalServerManager#stopServer()} uses over an ADB shell.
+     */
+    private static void stopStaleServer(@NonNull IShizukuService service) throws IOException {
+        final IRemoteProcess killProcess;
+        try {
+            killProcess = service.newProcess(
+                    new String[]{"/system/bin/sh", "-c", "killall am_local_server"},
+                    null, null);
+        } catch (RemoteException | RuntimeException e) {
+            throw new IOException("Could not stop the stale local server.", e);
         }
-        throw new IOException(reason + "\n" + output.describe());
+        try {
+            if (killProcess.waitForTimeout(STALE_SERVER_STOP_TIMEOUT_SECONDS,
+                    TimeUnit.SECONDS.toString())) {
+                try {
+                    Log.d(TAG, "killall am_local_server exited with code %d",
+                            killProcess.exitValue());
+                } catch (RemoteException | RuntimeException e) {
+                    Log.d(TAG, "Could not read the killall exit code: %s", e.toString());
+                }
+            } else {
+                Log.d(TAG, "killall am_local_server did not exit within %d seconds",
+                        STALE_SERVER_STOP_TIMEOUT_SECONDS);
+            }
+        } catch (RemoteException | RuntimeException e) {
+            Log.d(TAG, "Could not wait for killall to finish: %s", e.toString());
+        } finally {
+            destroyQuietly(killProcess);
+        }
+        Log.d(TAG, "Stale local server stopped");
     }
 
     @NonNull
