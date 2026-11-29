@@ -1462,7 +1462,7 @@
     <string name="usage_this_week">本周</string>
     <string name="usage_last_week">上周</string>
     <string name="bar_chart_content_description">有 %d 个数据点的条形图。</string>
-    <string name="memory_usage_accessibility_description">系统当前在使用 %s 内存，总内存 %s，可用内存为 %s。在已用内存中，应用正在使用 %s，%s 已缓存，%s 用作内存缓冲。</string>
+    <string name="memory_usage_accessibility_description" formatted="false">系统当前在使用 %s 内存，总内存 %s，可用内存为 %s。在已用内存中，应用正在使用 %s，%s 已缓存，%s 用作内存缓冲。</string>
     <string name="usage_bar_chart_y_axis_label_minute">%.0f 分钟</string>
     <string name="usage_bar_chart_y_axis_label_hour">%.0f 小时</string>
     <string name="usage_daily_bar_chart_accessibility_description">%1$s 的使用时长为 %2$.0f 分钟。见 %4$d 根条形图中的第 %3$d 根</string>
@@ -1474,8 +1474,8 @@
     <string name="modify_last_access_time">修改上次访问时间</string>
     <string name="change_id">更改 ID</string>
     <string name="memory_usage_unavailable">内存使用量当前不可用。</string>
-    <string name="swap_usage_accessibility_description">系统已经给 swap 分配了 %s，当前正使用 %s。</string>
-    <string name="selected_items_accessibility_description">选中了 %d 项，共 %d 项</string>
+    <string name="swap_usage_accessibility_description" formatted="false">系统已经给 swap 分配了 %s，当前正使用 %s。</string>
+    <string name="selected_items_accessibility_description" formatted="false">选中了 %d 项，共 %d 项</string>
     <string name="adb_local_server_port">ADB 本地服务器端口</string>
     <string name="waiting_for_wifi">正等待 Wi-Fi</string>
 </resources>

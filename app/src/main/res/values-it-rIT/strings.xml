@@ -1551,10 +1551,10 @@
     <string name="modify_last_modification_time">Modifica l\'ora dell\'ultima modifica</string>
     <string name="modify_last_access_time">Modifica l\'ora dell\'ultimo accesso</string>
     <string name="change_id">Cambia ID</string>
-    <string name="memory_usage_accessibility_description">Il sistema sta attualmente utilizzando %s memoria su %s, e la quantità di memoria disponibile è %s. Tra la memoria occupata, %s è utilizzata dalle applicazioni, %s è memorizzata nella cache e %s è utilizzata come buffer di memoria.</string>
+    <string name="memory_usage_accessibility_description" formatted="false">Il sistema sta attualmente utilizzando %s memoria su %s, e la quantità di memoria disponibile è %s. Tra la memoria occupata, %s è utilizzata dalle applicazioni, %s è memorizzata nella cache e %s è utilizzata come buffer di memoria.</string>
     <string name="memory_usage_unavailable">L\'utilizzo della memoria non è attualmente disponibile.</string>
-    <string name="swap_usage_accessibility_description">Il sistema ha allocato %s per lo swap e attualmente utilizza %s.</string>
-    <string name="selected_items_accessibility_description">Selezionati %d elementi su %d</string>
+    <string name="swap_usage_accessibility_description" formatted="false">Il sistema ha allocato %s per lo swap e attualmente utilizza %s.</string>
+    <string name="selected_items_accessibility_description" formatted="false">Selezionati %d elementi su %d</string>
     <string name="adb_local_server_port">Porta del server locale ADB</string>
     <string name="waiting_for_wifi">In attesa del Wi-Fi</string>
 </resources>
