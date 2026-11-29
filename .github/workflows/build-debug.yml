@@ -93,15 +93,25 @@ jobs:
             export KEY_ALIAS="dsh"
             export KEY_PASSWORD="dsh-debug-12345"
           fi
-          ./gradlew packageDebugUniversalApk
+          # assembleDebug builds the standard debug package (ABI splits + universal APK)
+          # under app/build/outputs/apk/<variant>/. packageDebugUniversalApk additionally
+          # guarantees the single universal APK used for manual installation, which is
+          # written to app/build/outputs/apk_from_bundle/<variant>/.
+          ./gradlew assembleDebug packageDebugUniversalApk --stacktrace
+
+      - name: List produced APK files
+        if: ${{ always() }}
+        run: |
+          set -euxo pipefail
+          find . -type f -path '*/build/outputs/*' -name '*.apk' | sort || true
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: AppManager-debug-apk
+          # assembleDebug writes the debug APKs to app/build/outputs/apk/<variant>/;
           # packageDebugUniversalApk writes the universal APK to
-          # app/build/outputs/apk_from_bundle/<variant>/ (see scripts/aab_to_apks.sh),
-          # while split APKs (if any) land in app/build/outputs/apk/<variant>/.
+          # app/build/outputs/apk_from_bundle/<variant>/ (see scripts/aab_to_apks.sh).
           path: |
             **/build/outputs/apk/**/*.apk
             **/build/outputs/apk_from_bundle/**/*.apk
