@@ -154,6 +154,11 @@
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
+    <!-- dev.rikka.shizuku (api/aidl/shared/provider, minSdk 23+) declares a higher minSdk than
+         App Manager (API 21). The Shizuku integration is inert below API 23 because the Shizuku
+         app itself cannot be installed there, so overriding the library manifests is safe. -->
+    <uses-sdk tools:overrideLibrary="rikka.shizuku.api,rikka.shizuku.aidl,rikka.shizuku.shared,rikka.shizuku.provider" />
+
     <application
         android:name=".AppManager"
         android:allowBackup="true"
@@ -171,6 +176,16 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         tools:ignore="UnusedAttribute">
+
+        <!-- Receives the Shizuku binder from the Shizuku server (required by dev.rikka.shizuku:provider) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name=".filters.FinderActivity"
             android:enableOnBackInvokedCallback="true"
