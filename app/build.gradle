@@ -41,7 +41,7 @@ android {
                 // (see .github/workflows/build-debug.yml)
                 def keystoreFile = new File(System.getProperty('java.io.tmpdir'), 'dsh-signing/keystore.jks')
                 keystoreFile.parentFile.mkdirs()
-                keystoreFile.bytes = Base64.getDecoder().decode(keystoreBase64.replace('\n', '').trim())
+                keystoreFile.bytes = Base64.getDecoder().decode(keystoreBase64.replace("\n", "").trim())
                 storeFile keystoreFile
                 storePassword System.getenv('KEYSTORE_PASSWORD')
                 keyAlias System.getenv('KEY_ALIAS')
