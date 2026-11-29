@@ -1,0 +1,107 @@
+name: Build debug APK
+
+# Builds the debug variant for feature branches so that no local JDK/Android SDK is needed.
+#
+# Signing (see the signingConfigs.debug block in app/build.gradle):
+#   * If the repository secrets KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+#     are configured, the decoded keystore is used for signing (stable signature across runs).
+#   * Otherwise a keystore is generated once with the fixed parameters below, cached between
+#     runs, used for signing, and uploaded as the "debug-keystore" artifact so that it can be
+#     configured as secrets later. Fixed parameters:
+#       keytool -genkeypair -v \
+#         -keystore dsh-debug.keystore \
+#         -alias dsh \
+#         -keyalg RSA -keysize 2048 -validity 36500 \
+#         -storepass dsh-debug-12345 -keypass dsh-debug-12345 \
+#         -dname "CN=DSH Debug, OU=DSH, O=DSH, L=DSH, ST=DSH, C=US"
+
+on:
+  push:
+    branches:
+      - 'master'
+      - 'feature/*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the repository
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive'
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+          cache: 'gradle'
+
+      # Cache only the self-generated keystore, never a user-provided one.
+      - name: Restore generated keystore cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.dsh-keystore-cache
+          key: dsh-debug-keystore-v1
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/.dsh-signing" "$HOME/.dsh-keystore-cache"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            # A user keystore is configured via secrets: decode it for the Gradle build.
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.dsh-signing/user.keystore"
+          elif [ -f "$HOME/.dsh-keystore-cache/dsh-debug.keystore" ]; then
+            cp "$HOME/.dsh-keystore-cache/dsh-debug.keystore" "$HOME/.dsh-signing/dsh-debug.keystore"
+          else
+            # No keystore configured: generate one with the fixed parameters documented above.
+            keytool -genkeypair -v \
+              -keystore "$HOME/.dsh-signing/dsh-debug.keystore" \
+              -alias dsh \
+              -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass dsh-debug-12345 -keypass dsh-debug-12345 \
+              -dname "CN=DSH Debug, OU=DSH, O=DSH, L=DSH, ST=DSH, C=US"
+            cp "$HOME/.dsh-signing/dsh-debug.keystore" "$HOME/.dsh-keystore-cache/dsh-debug.keystore"
+          fi
+
+      - name: Build debug APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euxo pipefail
+          chmod +x gradlew
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            # Sign with the generated keystore by exporting it using the same environment
+            # variables that app/build.gradle understands.
+            export KEYSTORE_BASE64="$(base64 -w 0 "$HOME/.dsh-signing/dsh-debug.keystore")"
+            export KEYSTORE_PASSWORD="dsh-debug-12345"
+            export KEY_ALIAS="dsh"
+            export KEY_PASSWORD="dsh-debug-12345"
+          fi
+          ./gradlew packageDebugUniversalApk
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppManager-debug-apk
+          path: '**/build/outputs/apk/**/*.apk'
+          if-no-files-found: error
+          retention-days: 7
+
+      # Only exists when no user keystore is configured; warns otherwise.
+      - name: Upload generated debug keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-keystore
+          path: ~/.dsh-signing/dsh-debug.keystore
+          if-no-files-found: warn
+          retention-days: 7

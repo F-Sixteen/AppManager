@@ -35,10 +35,23 @@ android {
 
     signingConfigs {
         debug {
-            storeFile file('dev_keystore.jks')
-            storePassword 'kJCp!Bda#PBdN2RLK%yMK@hatq&69E'
-            keyPassword 'kJCp!Bda#PBdN2RLK%yMK@hatq&69E'
-            keyAlias 'key0'
+            def keystoreBase64 = System.getenv('KEYSTORE_BASE64')
+            if (keystoreBase64 != null && !keystoreBase64.trim().isEmpty()) {
+                // CI: decode the keystore supplied via environment variables
+                // (see .github/workflows/build-debug.yml)
+                def keystoreFile = new File(System.getProperty('java.io.tmpdir'), 'dsh-signing/keystore.jks')
+                keystoreFile.parentFile.mkdirs()
+                keystoreFile.bytes = Base64.getDecoder().decode(keystoreBase64.replace('\n', '').trim())
+                storeFile keystoreFile
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
+            } else {
+                storeFile file('dev_keystore.jks')
+                storePassword 'kJCp!Bda#PBdN2RLK%yMK@hatq&69E'
+                keyPassword 'kJCp!Bda#PBdN2RLK%yMK@hatq&69E'
+                keyAlias 'key0'
+            }
         }
     }
 
