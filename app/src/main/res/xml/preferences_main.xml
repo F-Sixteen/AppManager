@@ -50,6 +50,12 @@
             app:title="@string/pref_mode_of_operations"
             tools:summary="Auto" />
 
+        <Preference
+            app:icon="@drawable/ic_transit_connection"
+            app:key="pref_key_shizuku_mode"
+            app:title="@string/pref_shizuku_mode"
+            tools:summary="None" />
+
     </PreferenceCategory>
 
     <PreferenceCategory app:layout="@layout/m3_preference_category_empty">

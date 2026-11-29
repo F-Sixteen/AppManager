@@ -706,6 +706,13 @@
     <string name="ecc">Elliptic-curve cryptography</string>
     <string name="send_selected">Send selected</string>
     <string name="pref_mode_of_operations">Mode of operation</string>
+    <string name="pref_shizuku_mode">Shizuku mode</string>
+    <string name="shizuku_mode_status_off">None</string>
+    <string name="shizuku_mode_status_on">Available</string>
+    <string name="shizuku_not_detected">Shizuku not detected</string>
+    <string name="shizuku_not_authorized">Not authorized</string>
+    <string name="shizuku_disconnected">Shizuku is disconnected</string>
+    <string name="shizuku_start_server_failed">Could not start the local server via Shizuku: %s</string>
     <string name="adb_over_tcp">ADB over TCP</string>
     <string name="allow_routine_ops">Allow routine ops</string>
     <string name="profile_state">Profile state</string>

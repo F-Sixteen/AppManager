@@ -602,6 +602,13 @@
     <string name="allow_routine_ops">允许例行操作</string>
     <string name="adb_over_tcp">网络调试</string>
     <string name="pref_mode_of_operations">操作模式</string>
+    <string name="pref_shizuku_mode">Shizuku 模式</string>
+    <string name="shizuku_mode_status_off">无</string>
+    <string name="shizuku_mode_status_on">有</string>
+    <string name="shizuku_not_detected">未检测到 Shizuku</string>
+    <string name="shizuku_not_authorized">未授权</string>
+    <string name="shizuku_disconnected">Shizuku 已断开连接</string>
+    <string name="shizuku_start_server_failed">无法通过 Shizuku 启动本地服务器：%s</string>
     <string name="user_profile_with_id">用户：%1$s (%2$d)</string>
     <string name="advanced">高级</string>
     <string name="simple">简单</string>
