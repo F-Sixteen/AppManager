@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import dev.rikka.shizuku.Shizuku;
 import io.github.muntashirakon.AppManager.R;
 import io.github.muntashirakon.AppManager.logs.Log;
 import io.github.muntashirakon.AppManager.self.life.BuildExpiryChecker;
@@ -31,6 +30,7 @@ import io.github.muntashirakon.AppManager.servermanager.ShizukuServerStarter;
 import io.github.muntashirakon.AppManager.utils.LangUtils;
 import io.github.muntashirakon.AppManager.utils.ThreadUtils;
 import io.github.muntashirakon.AppManager.utils.UIUtils;
+import rikka.shizuku.Shizuku;
 
 public class MainPreferences extends PreferenceFragment {
     private static final String TAG = MainPreferences.class.getSimpleName();
